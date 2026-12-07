@@ -138,7 +138,7 @@
         productName: "NinjaSlice",
         productVersion: "0.1",
         showBanner: unityShowBanner,
-        devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2)
+        devicePixelRatio: Math.min(window.devicePixelRatio || 1, 1.25)
       };
 
       var script = document.createElement("script");
@@ -154,5 +154,6 @@
       };
       document.body.appendChild(script);
     </script>
+    <script type="module" src="handvision/unity-bridge.js"></script>
   </body>
 </html>

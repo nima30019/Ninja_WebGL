@@ -39,6 +39,13 @@ public class BladeSliceTracker : MonoBehaviour
             else if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) released = true;
         }
 
+        HandVisionInput vision = HandVisionInput.Instance;
+        if (vision != null)
+        {
+            if (vision.FistDown) pressed = true;
+            if (vision.FistUp) released = true;
+        }
+
         if (pressed)
         {
             if (finalizeCoroutine != null)

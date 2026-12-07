@@ -13,6 +13,7 @@ public class Blade : MonoBehaviour
     [SerializeField] private float minSwipeDistance = 50f;
     [SerializeField] private float minSoundInterval = 0.2f;
     [SerializeField] private float sliceRadius = 0.7f;
+    [SerializeField] private float handSliceRadius = 1.0f;
     [SerializeField] private float sweepDepthHalfExtent = 6f;
 
     private Camera mainCamera;
@@ -128,7 +129,21 @@ public class Blade : MonoBehaviour
         down = Input.GetMouseButtonDown(0);
         held = Input.GetMouseButton(0);
         up = Input.GetMouseButtonUp(0);
-        return down || held || up;
+        if (down || held || up)
+            return true;
+
+        HandVisionInput vision = HandVisionInput.Instance;
+        if (vision != null)
+        {
+            screenPos = vision.ScreenPosition;
+            pointerId = -2;
+            down = vision.FistDown;
+            held = vision.HasHand && vision.IsFist;
+            up = vision.FistUp;
+            if (down || held || up)
+                return true;
+        }
+        return false;
     }
 
     private static readonly List<RaycastResult> uiRaycastResults = new List<RaycastResult>();
@@ -249,6 +264,9 @@ public class Blade : MonoBehaviour
         Vector3 effectiveDir = segLength > 0.001f ? segment : (sliceDir.sqrMagnitude > 0.0001f ? sliceDir : Vector3.right);
 
         int hitsCount = 0;
+        HandVisionInput hv = HandVisionInput.Instance;
+        bool useHandRadius = hv != null && hv.HasHand && hv.IsFist && !Input.GetMouseButton(0) && Input.touchCount == 0;
+        float effectiveRadius = useHandRadius ? Mathf.Max(sliceRadius, handSliceRadius) : sliceRadius;
 
         Vector3 backOffset = new Vector3(0f, 0f, -sweepDepthHalfExtent);
         Vector3 fwdOffset = new Vector3(0f, 0f, sweepDepthHalfExtent);
@@ -257,7 +275,7 @@ public class Blade : MonoBehaviour
         Collider[] endOverlaps = Physics.OverlapCapsule(
             endWorld + backOffset,
             endWorld + fwdOffset,
-            sliceRadius,
+            effectiveRadius,
             ~0,
             QueryTriggerInteraction.Collide);
 
@@ -273,7 +291,7 @@ public class Blade : MonoBehaviour
             RaycastHit[] sweptHits = Physics.CapsuleCastAll(
                 startWorld + backOffset,
                 startWorld + fwdOffset,
-                sliceRadius,
+                effectiveRadius,
                 segment / segLength,
                 segLength,
                 ~0,
