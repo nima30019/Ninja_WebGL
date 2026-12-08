@@ -99,6 +99,7 @@ namespace NinjaVision
 
         private double lastFrameMs = -10000;
         private double lastSeenMs = -10000;
+        private double lastRealHandMs = -10000;
         private double offConfirmSinceMs = -10000;
         private double lastKatanaMoveMs = -10000;
         private bool prevActive;
@@ -122,6 +123,8 @@ namespace NinjaVision
 
         // Shared tracking & ergonomic mapping tuning
         public double TrackingGraceMs { get; set; } = 220.0;
+        public double PoseFallbackActiveHoldMs { get; set; } = 300.0;
+        public float ContinuityLockRadius { get; set; } = 0.24f;
         public float CenterX { get; set; } = 0.58f;
         public float CenterY { get; set; } = 0.44f;
         public float HalfSpanX { get; set; } = 0.26f;
@@ -193,25 +196,47 @@ namespace NinjaVision
             int curledCount = 0;
             bool activeNow;
 
-            if (triggerMode == SliceTriggerMode.Pinch)
+            if (hand.IsPoseFallback)
             {
-                triggerScore = ComputePinchScore(hand.WorldLandmarks, hand.Landmarks, cameraAspect);
-                activeNow = EvaluateSchmittHysteresis(triggerScore, PinchEnterScore, PinchExitScore, PinchReleaseHoldMs, timestampMs);
-            }
-            else if (triggerMode == SliceTriggerMode.VelocityKatana)
-            {
-                float speed = cursorFilter.SmoothedVelocity.magnitude;
-                float fistSafety = ComputeFistScore(hand.WorldLandmarks, hand.Landmarks, cameraAspect, out curledCount);
-                bool sheathedByFist = fistSafety >= 0.62f && curledCount >= 3;
-                triggerScore = sheathedByFist ? 0f : Mathf.Clamp01(speed / Mathf.Max(0.1f, KatanaEnterSpeed * 1.4f));
-                activeNow = EvaluateVelocityKatana(speed, sheathedByFist, timestampMs);
+                // Pose rescued the exact wrist position on a fast blurred/far frame:
+                // NEVER run finger geometry on stacked fallback points (prevents false fist clicks!).
+                if (triggerMode == SliceTriggerMode.VelocityKatana)
+                {
+                    float speed = cursorFilter.SmoothedVelocity.magnitude;
+                    triggerScore = Mathf.Clamp01(speed / Mathf.Max(0.1f, KatanaEnterSpeed * 1.4f));
+                    activeNow = EvaluateVelocityKatana(speed, sheathedByFist: false, timestampMs);
+                }
+                else
+                {
+                    bool canHold = prevActive && (timestampMs - lastRealHandMs) <= PoseFallbackActiveHoldMs;
+                    activeNow = canHold;
+                    prevActive = canHold;
+                    triggerScore = canHold ? LastTriggerScore : 0f;
+                }
             }
             else
             {
-                triggerScore = ComputeFistScore(hand.WorldLandmarks, hand.Landmarks, cameraAspect, out curledCount);
-                bool canEnter = triggerScore >= FistEnterScore && curledCount >= FistEnterMinFingers;
-                bool wantsExit = triggerScore <= FistExitScore || curledCount <= 1;
-                activeNow = EvaluateBooleanHysteresis(canEnter, wantsExit, FistReleaseHoldMs, timestampMs);
+                lastRealHandMs = timestampMs;
+                if (triggerMode == SliceTriggerMode.Pinch)
+                {
+                    triggerScore = ComputePinchScore(hand.WorldLandmarks, hand.Landmarks, cameraAspect);
+                    activeNow = EvaluateSchmittHysteresis(triggerScore, PinchEnterScore, PinchExitScore, PinchReleaseHoldMs, timestampMs);
+                }
+                else if (triggerMode == SliceTriggerMode.VelocityKatana)
+                {
+                    float speed = cursorFilter.SmoothedVelocity.magnitude;
+                    float fistSafety = ComputeFistScore(hand.WorldLandmarks, hand.Landmarks, cameraAspect, out curledCount);
+                    bool sheathedByFist = fistSafety >= 0.62f && curledCount >= 3;
+                    triggerScore = sheathedByFist ? 0f : Mathf.Clamp01(speed / Mathf.Max(0.1f, KatanaEnterSpeed * 1.4f));
+                    activeNow = EvaluateVelocityKatana(speed, sheathedByFist, timestampMs);
+                }
+                else
+                {
+                    triggerScore = ComputeFistScore(hand.WorldLandmarks, hand.Landmarks, cameraAspect, out curledCount);
+                    bool canEnter = triggerScore >= FistEnterScore && curledCount >= FistEnterMinFingers;
+                    bool wantsExit = triggerScore <= FistExitScore || curledCount <= 1;
+                    activeNow = EvaluateBooleanHysteresis(canEnter, wantsExit, FistReleaseHoldMs, timestampMs);
+                }
             }
 
             LastTriggerScore = triggerScore;
@@ -248,15 +273,23 @@ namespace NinjaVision
             for (int i = 0; i < hands.Count; i++)
             {
                 HandObservation h = hands[i];
-                if (desiredSide != 0 && h.Side != desiredSide)
+                Vector2 p = MapToComfortWorkspace(ComputeAimAnchorNormalized(h.Landmarks));
+                float distToLast = Vector2.Distance(p, LastRawPos);
+
+                bool sideMatches = desiredSide == 0 || h.Side == desiredSide;
+                // Spatial continuity lock: if already locked onto the user's right hand and a fast rotated fist
+                // momentarily flips MediaPipe handedness to Left, keep tracking seamlessly within ContinuityLockRadius!
+                bool continuityOverride = !sideMatches && !h.IsPoseFallback && wasTracking && distToLast <= ContinuityLockRadius;
+                if (!sideMatches && !continuityOverride)
                 {
                     if (h.Side != 0) wrongHandVisible = true;
                     continue;
                 }
 
-                Vector2 p = MapToComfortWorkspace(ComputeAimAnchorNormalized(h.Landmarks));
-                float continuityBonus = wasTracking ? Mathf.Max(0f, 0.6f - Vector2.Distance(p, LastFilteredPos)) : 0f;
-                float metric = h.Score + continuityBonus;
+                float sideBonus = sideMatches ? 0.5f : 0f;
+                float realHandBonus = h.IsPoseFallback ? 0f : 0.4f;
+                float continuityBonus = wasTracking ? Mathf.Max(0f, 0.6f - distToLast) : 0f;
+                float metric = h.Score + sideBonus + realHandBonus + continuityBonus;
                 if (metric > bestMetric)
                 {
                     bestMetric = metric;

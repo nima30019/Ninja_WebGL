@@ -16,8 +16,8 @@ public sealed class HandVisionInput : MonoBehaviour
 
     [Header("Camera & Model (WebGL)")]
     [Range(15, 60)] public int maxFps = 60;
-    public int cameraWidth = 480;
-    public int cameraHeight = 360;
+    public int cameraWidth = 640;
+    public int cameraHeight = 480;
     public int cameraFps = 30;
     [Range(1, 2)] public int numHands = 1;
 

@@ -41,6 +41,8 @@ public static class HandVisionVerifier
         TestFistAndHysteresis();
         TestComfortWorkspaceAndCalibration();
         Test8FpsTrackingGraceResilience();
+        TestPoseFallbackWristAndNoFalseFist();
+        TestHandednessContinuityLockOnRotatedFist();
         TestFeedBufferDecodeParity();
     }
 
@@ -237,6 +239,46 @@ public static class HandVisionVerifier
         // Simulate 180ms missed frame (< TrackingGraceMs=220ms) -> must NOT drop blade!
         HandTrackerState graceSt = tracker.Update(Array.Empty<HandObservation>(), 6180.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Pinch);
         Assert(graceSt.HasHand && graceSt.IsActive, "180ms gap must remain active within grace window.");
+    }
+
+    private static void TestPoseFallbackWristAndNoFalseFist()
+    {
+        var tracker = new HandTracker();
+
+        // 1. Resting PoseFallback (stacked landmarks at wrist, no prior real fist) must NOT trigger false fist!
+        var restingPose = new HandObservation { Side = 1, Score = 0.85f, IsPoseFallback = true };
+        for (int i = 0; i < HandObservation.LandmarkCount; i++) restingPose.Landmarks[i] = new Vector3(0.42f, 0.56f, 0f);
+
+        HandTrackerState restSt = tracker.Update(new[] { restingPose }, 7000.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Fist);
+        Assert(restSt.HasHand && !restSt.IsActive, "Resting PoseFallback must track wrist without triggering false fist!");
+
+        // 2. Real Fist active -> then fast blurred PoseFallback moves wrist across screen within 200ms -> holds fist AND tracks motion!
+        var realFist = MakeSyntheticHand(1, new Vector2(0.55f, 0.56f), fist: true);
+        HandTrackerState fistSt = tracker.Update(new[] { realFist }, 7100.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Fist);
+        Assert(fistSt.HasHand && fistSt.IsActive, "Real fist must activate cleanly.");
+
+        var movingPose = new HandObservation { Side = 1, Score = 0.88f, IsPoseFallback = true };
+        for (int i = 0; i < HandObservation.LandmarkCount; i++) movingPose.Landmarks[i] = new Vector3(0.32f, 0.56f, 0f);
+        HandTrackerState moveSt = tracker.Update(new[] { movingPose }, 7250.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Fist);
+        Assert(moveSt.HasHand && moveSt.IsActive, "PoseFallback within 300ms must preserve active fist mid-slash.");
+        Assert(moveSt.FilteredNormalizedPos.x > fistSt.FilteredNormalizedPos.x + 0.15f, "PoseFallback must continuously move cursor along wrist path.");
+
+        // 3. Prolonged PoseFallback (>300ms without real hand) releases active fist cleanly
+        HandTrackerState expireSt = tracker.Update(new[] { movingPose }, 7500.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Fist);
+        Assert(expireSt.HasHand && !expireSt.IsActive, "Extended PoseFallback (>300ms) must release fist cleanly while keeping wrist lock.");
+    }
+
+    private static void TestHandednessContinuityLockOnRotatedFist()
+    {
+        var tracker = new HandTracker();
+        var rightFist = MakeSyntheticHand(1, new Vector2(0.45f, 0.56f), fist: true);
+        HandTrackerState st1 = tracker.Update(new[] { rightFist }, 8000.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Fist);
+        Assert(st1.HasHand && st1.IsActive, "Initial right fist should lock.");
+
+        // Same hand rotates during slash so MediaPipe briefly flips handedness to Left (-1) nearby
+        var flippedFist = MakeSyntheticHand(-1, new Vector2(0.43f, 0.56f), fist: true);
+        HandTrackerState st2 = tracker.Update(new[] { flippedFist }, 8040.0, Aspect, TargetHandMode.RightOnly, SliceTriggerMode.Fist);
+        Assert(st2.HasHand && st2.IsActive, "Spatial continuity lock must keep tracking rotated right fist despite brief handedness flip.");
     }
 
     private static void TestFeedBufferDecodeParity()

@@ -252,7 +252,7 @@ function paintStatus(v) {
   }
   v.meter.style.width = Math.round(Math.max(0, Math.min(1, ui.meterScore)) * 100) + '%';
   const fpsVal = feed && feed.stats.camFps > 0.5
-    ? `${Math.round(feed.stats.fps)}/${Math.round(feed.stats.camFps)}fps ${Math.round(feed.stats.inferMs)}ms ${feed.stats.delegate || ''}`
+    ? `${Math.round(feed.stats.fps)}/${Math.round(feed.stats.camFps)}fps ${Math.round(feed.stats.inferMs)}ms ${feed.stats.model === 'hybrid' ? 'HP-' : ''}${feed.stats.delegate || ''}`
     : '';
   if (v.fps.textContent !== fpsVal) v.fps.textContent = fpsVal;
 }
@@ -314,6 +314,7 @@ async function nextCamera() {
 function cycleHandMode() {
   handMode = (handMode + 1) % 3;
   saveInt(HAND_MODE_KEY, handMode);
+  if (feed) feed.setHandMode(handMode);
   const names = ['فقط دست راست (پیش‌فرض)', 'فقط دست چپ / برعکس', 'هر دو دست'];
   toast('کنترل دست: ' + names[handMode]);
 }
@@ -351,12 +352,13 @@ const api = {
     const qDel = new URLSearchParams(location.search).get('delegate');
     feed = new VisionFeed({
       delegate: qDel === 'CPU' || qDel === 'GPU' ? qDel : 'GPU',
-      numHands: cfg.numHands || 1,
+      numHands: 1,
+      handMode,
       maxFps: 60,
       focus: false,
       exposure: false,
-      width: 480,
-      height: 360,
+      width: 640,
+      height: 480,
       fps: 30,
       video: view.video,
     });

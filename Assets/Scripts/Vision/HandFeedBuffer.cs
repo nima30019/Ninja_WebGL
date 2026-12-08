@@ -37,6 +37,8 @@ namespace NinjaVision
 
         public int Side;
         public float Score;
+        /// <summary>True when HandLandmarker missed a blurred/far frame and PoseLandmarker rescued exact wrist position.</summary>
+        public bool IsPoseFallback;
         public readonly Vector3[] Landmarks = new Vector3[LandmarkCount];
         public readonly Vector3[] WorldLandmarks = new Vector3[LandmarkCount];
     }
@@ -93,6 +95,7 @@ namespace NinjaVision
                 int basePos = HandData + h * HandStride;
                 obs.Side = Mathf.RoundToInt(b[basePos]);
                 obs.Score = b[basePos + 1];
+                obs.IsPoseFallback = b[basePos + 2] > 0.5f;
 
                 int imgOff = basePos + HandMeta;
                 int worldOff = imgOff + ImageFloats;

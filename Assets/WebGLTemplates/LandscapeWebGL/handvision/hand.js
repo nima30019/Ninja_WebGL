@@ -1,4 +1,4 @@
-// MediaPipe HandLandmarker runner (Worker first for smooth WebGL FPS, main-thread fallback).
+// MediaPipe Hybrid Pose+Hand runner (Worker first for smooth WebGL FPS, main-thread fallback).
 
 import { FrameCues } from './image-cues.js';
 import { HAND_LANDMARKS, HAND_META, HAND_IMG_FLOATS, HAND_STRIDE } from './feed-buffer.js';
@@ -6,6 +6,7 @@ import { HAND_LANDMARKS, HAND_META, HAND_IMG_FLOATS, HAND_STRIDE } from './feed-
 export const TASKS_VISION_VERSION = '1.0.1';
 const CDN = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${TASKS_VISION_VERSION}`;
 const MODEL_CDN = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const POSE_CDN = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
 
 function libCandidates(assetsBase) {
   const list = [];
@@ -18,6 +19,13 @@ function modelCandidates(assetsBase) {
   const list = [];
   if (assetsBase) list.push({ url: `${assetsBase}models/hand_landmarker.task`, source: 'local', model: 'hand' });
   list.push({ url: MODEL_CDN, source: 'cdn', model: 'hand' });
+  return list;
+}
+
+function poseModelCandidates(assetsBase) {
+  const list = [];
+  if (assetsBase) list.push({ url: `${assetsBase}models/pose_landmarker_lite.task`, source: 'local', model: 'pose_lite' });
+  list.push({ url: POSE_CDN, source: 'cdn', model: 'pose_lite' });
   return list;
 }
 
@@ -40,7 +48,7 @@ function unpackHands(data, count) {
       lm[i] = { x: data[o], y: data[o + 1], z: data[o + 2] };
       world[i] = { x: data[wo], y: data[wo + 1], z: data[wo + 2] };
     }
-    hands.push({ side: data[base], score: data[base + 1], lm, world });
+    hands.push({ side: data[base], score: data[base + 1], poseFallback: data[base + 2] > 0.5 ? 1 : 0, lm, world });
   }
   return hands;
 }
@@ -60,7 +68,7 @@ export class WorkerHandDetector {
     d.async = true;
     d.mode = 'worker';
     d.assetsBase = o.assetsBase || null;
-    d.numHands = o.numHands || 1;
+    d.numHands = o.numHands || 2;
     d._pending = new Map();
     d._seq = 0;
     d.worker = new Worker(new URL('./hand-worker.js', import.meta.url), { type: 'module' });
@@ -74,7 +82,8 @@ export class WorkerHandDetector {
       type: 'init',
       libs: libCandidates(d.assetsBase),
       models: modelCandidates(d.assetsBase),
-      delegate: o.delegate || 'auto',
+      poseModels: poseModelCandidates(d.assetsBase),
+      delegate: o.delegate || 'GPU',
       numHands: d.numHands,
     });
     const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('hand worker init timeout')), 60000));
@@ -92,12 +101,12 @@ export class WorkerHandDetector {
       const p = this._pending.get(m.id);
       if (!p) return;
       this._pending.delete(m.id);
-      p.resolve({ hands: unpackHands(m.data, m.count), inferMs: m.inferMs, gain: m.gain, lum: m.lum });
+      p.resolve({ hands: unpackHands(m.data, m.count), inferMs: m.inferMs, gain: m.gain, lum: m.lum, hybrid: !!m.hybrid });
     } else if (m.type === 'ready' || m.type === 'model') {
       this.model = m.model;
       this.delegate = m.delegate;
+      this.poseReady = !!m.poseReady;
       this.modelSource = m.source;
-      if (m.probe) console.info('[handvision] delegate probe:', m.probe);
       if (m.type === 'ready') this._onReady();
     } else if (m.type === 'error') {
       if (m.fatal) { this._onFatal(new Error(m.message)); return; }
@@ -106,11 +115,11 @@ export class WorkerHandDetector {
     }
   }
 
-  detect(bitmap, ts, roi = null, exposure = true) {
+  detect(bitmap, ts, handMode = 0) {
     const id = ++this._seq;
     return new Promise((resolve, reject) => {
       this._pending.set(id, { resolve, reject });
-      this.worker.postMessage({ type: 'frame', id, bitmap, ts, roi, exposure }, [bitmap]);
+      this.worker.postMessage({ type: 'frame', id, bitmap, ts, handMode }, [bitmap]);
     });
   }
 
@@ -131,7 +140,7 @@ export class HandDetector {
     d.async = false;
     d.mode = 'main';
     d.assetsBase = o.assetsBase || null;
-    d.numHands = o.numHands || 1;
+    d.numHands = o.numHands || 2;
     d.cues = new FrameCues((w, h) => {
       const c = document.createElement('canvas');
       c.width = w; c.height = h;
@@ -157,12 +166,13 @@ export class HandDetector {
             baseOptions: { modelAssetPath: m.url, delegate: del },
             runningMode: 'VIDEO',
             numHands: d.numHands,
-            minHandDetectionConfidence: 0.45,
-            minHandPresenceConfidence: 0.45,
-            minTrackingConfidence: 0.45,
+            minHandDetectionConfidence: 0.22,
+            minHandPresenceConfidence: 0.22,
+            minTrackingConfidence: 0.20,
           });
           d.model = m.model;
           d.delegate = del;
+          d.poseReady = false;
           d.modelSource = m.source;
           return d;
         } catch (err) { lastErr = err; }
@@ -171,20 +181,17 @@ export class HandDetector {
     throw lastErr;
   }
 
-  detect(video, ts, exposure = true) {
-    const vw = video.videoWidth || video.width, vh = video.videoHeight || video.height;
-    const input = this.cues.prepare(video, 0, 0, vw, vh, exposure);
-    const result = this.landmarker.detectForVideo(input, ts);
+  detect(video, ts) {
+    const result = this.landmarker.detectForVideo(video, ts);
     const lms = result.landmarks || [];
     const worlds = result.worldLandmarks || [];
     const hnds = result.handednesses || result.handedness || [];
-    this.cues.feedback(lms.length);
     const hands = [];
     for (let i = 0; i < lms.length && i < 2; i++) {
       const meta = handednessSide(hnds[i]);
-      hands.push({ side: meta.side, score: meta.score, lm: lms[i], world: worlds[i] || lms[i] });
+      hands.push({ side: meta.side, score: meta.score, poseFallback: 0, lm: lms[i], world: worlds[i] || lms[i] });
     }
-    return { hands, gain: this.cues.gain, lum: this.cues.lum };
+    return { hands, gain: 1, lum: 0.5 };
   }
 
   close() {
