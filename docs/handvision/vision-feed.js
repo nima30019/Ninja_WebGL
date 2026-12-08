@@ -58,17 +58,18 @@ export class VisionFeed {
   constructor(o = {}) {
     this.opts = {
       delegate: 'GPU',
-      numHands: 1,
+      numHands: 2,
       worker: 'auto',
       maxFps: 60,
       focus: false,
       exposure: false,
-      width: 480,
-      height: 360,
+      width: 640,
+      height: 480,
       fps: 30,
       assetsBase: new URL('../vendor/', import.meta.url).href,
       ...o,
     };
+    this.handMode = o.handMode | 0;
     this.video = o.video || createHiddenVideo();
     this.detector = null;
     this.stream = null;
@@ -192,6 +193,7 @@ export class VisionFeed {
   }
 
   setPaused(paused) { this.paused = !!paused; }
+  setHandMode(mode) { this.handMode = mode | 0; }
 
   async _ensureDetector() {
     if (this.detector) return this.detector;
@@ -203,8 +205,8 @@ export class VisionFeed {
         assetsBase: this.opts.assetsBase,
       }).then(d => {
         this.detector = d;
-        this.stats.model = d.model || 'hand';
-        this.stats.delegate = d.delegate || 'CPU';
+        this.stats.model = d.poseReady ? 'hybrid' : (d.model || 'hand');
+        this.stats.delegate = d.delegate || 'GPU';
         return d;
       }).catch(err => {
         this._detectorPromise = null;
@@ -289,13 +291,10 @@ export class VisionFeed {
       const t0 = performance.now();
       this._lastSent = t0;
       const w = v.videoWidth, h = v.videoHeight;
-      const k = Math.min(1, 224 / Math.max(w, h));
-      const bitmap = await createImageBitmap(
-        v, 0, 0, w, h,
-        k < 1 ? { resizeWidth: Math.round(w * k), resizeHeight: Math.round(h * k), resizeQuality: 'low' } : undefined
-      );
+      // Pass crisp full 640x480 bitmap directly to GPU worker (no 224px downscale loss!)
+      const bitmap = await createImageBitmap(v, 0, 0, w, h);
       if (token !== this._loopToken || !this.detector) { bitmap.close(); return; }
-      const r = await this.detector.detect(bitmap, t0, null, false);
+      const r = await this.detector.detect(bitmap, t0, this.handMode);
       if (token !== this._loopToken) return;
       this.stats.inferMs = ema(this.stats.inferMs, r.inferMs, 0.12);
       this.stats.gain = r.gain;

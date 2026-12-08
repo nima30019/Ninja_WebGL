@@ -51,7 +51,7 @@ export function packHandFeed(buf, f) {
     const base = SLOT.HAND_DATA + h * SLOT.STRIDE;
     buf[base] = hand.side || 0;
     buf[base + 1] = hand.score || 0;
-    buf[base + 2] = 0;
+    buf[base + 2] = hand.poseFallback ? 1 : 0;
     buf[base + 3] = 0;
 
     const imgOff = base + HAND_META;

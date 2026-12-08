@@ -42,6 +42,23 @@ export function drawHandsOverlay(ctx, hands, ui) {
       ? (isActive ? '#34d399' : '#fbbf24')
       : 'rgba(148, 163, 184, 0.55)';
 
+    if (hand.poseFallback) {
+      // Pose wrist lock rescue indicator (crisp pulsing wrist ring)
+      const p = lm[0];
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = Math.max(2.5, s * 0.015);
+      ctx.beginPath();
+      ctx.arc(p.x * w, p.y * h, Math.max(7, s * 0.045), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = stroke;
+      ctx.beginPath();
+      ctx.arc(p.x * w, p.y * h, Math.max(3, s * 0.018), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      continue;
+    }
+
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineWidth = Math.max(1.5, s * (isSelected ? 0.011 : 0.007));
